@@ -1,0 +1,51 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "TEAMID.com.nailfolio.app",
+        "paths": [
+          "/api/auth/magic-link/verify*",
+          "/app",
+          "/app/*",
+          "/en/app",
+          "/en/app/*",
+          "/de/app",
+          "/de/app/*"
+        ],
+        "components": [
+          {
+            "/": "/api/auth/magic-link/verify*"
+          },
+          {
+            "/": "/api/*",
+            "exclude": true
+          },
+          {
+            "/": "/_next/*",
+            "exclude": true
+          },
+          {
+            "/": "/dev/*",
+            "exclude": true
+          },
+          {
+            "/": "*.xml",
+            "exclude": true
+          },
+          {
+            "/": "*.txt",
+            "exclude": true
+          },
+          {
+            "/": "*.json",
+            "exclude": true
+          },
+          {
+            "/": "*"
+          }
+        ]
+      }
+    ]
+  }
+}

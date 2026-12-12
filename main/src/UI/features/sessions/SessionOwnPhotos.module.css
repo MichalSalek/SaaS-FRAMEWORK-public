@@ -1,0 +1,165 @@
+/* The client's own photos of a session: label + count, hint, a row of square tiles, the add
+   button. The same block (without the hint and the button) is the stylist's „Zdjęcia od klientki”. */
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  min-width: 0;
+}
+
+/* Label and count: two pieces on one baseline; the count never breaks inside
+   and drops under the label whole when the row is too narrow. */
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-12);
+}
+
+.label {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-heading);
+  line-height: 1.3;
+  color: var(--color-text-primary);
+}
+
+.count {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.hint,
+.limit {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Three columns at most (the limit of own photos); a lone photo is one third, not a hero:
+   it is a reference, the stylist's photos stay the main picture. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tile {
+  min-width: 0;
+}
+
+/* The frame is the positioning box of the remove control; the photo button
+   inside it still owns the square. */
+.frame {
+  position: relative;
+  transition: opacity var(--transition-fast);
+}
+
+.frame[data-removing='true'] {
+  opacity: 0.5;
+}
+
+/* The BUTTON owns the square: the tile has its final size while the image loads and when it
+   fails (the fill is then the placeholder). */
+.photoButton {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border: 0;
+  background: var(--color-surface-hover);
+  border-radius: var(--style-radius-surface);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.photoButton:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.photoImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* DECISION: same 44px control with a 28px dark disc in the photo's corner as the one in
+   SessionPhotos (a tile is a third of the column, so the disc must stay small), same scrim and
+   white sign as the other controls drawn over a photo; its focus ring is drawn INSIDE the disc. */
+.removeButton {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-on-photo-overlay);
+  --color-focus-ring: var(--color-on-photo-overlay);
+}
+
+.removeButton::before {
+  content: '';
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--style-radius-pill);
+  /* focus-ring-allow: the ring is remapped to white on .removeButton and drawn inside this disc */
+  background: var(--color-photo-overlay-strong);
+  transition: transform var(--transition-fast);
+}
+
+.removeButton > svg {
+  position: relative;
+}
+
+.removeButton:active::before {
+  transform: scale(0.9);
+}
+
+.removeButton:focus-visible {
+  outline: none;
+}
+
+.removeButton:focus-visible::before {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -4px;
+}
+
+.removeButton:disabled {
+  cursor: progress;
+}
+
+.addButton {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.fileInput {
+  display: none;
+}
+
+/* The whole photo, not the tile's crop; it never outgrows the dialog. */
+.viewerImage {
+  display: block;
+  width: 100%;
+  max-height: 70dvh;
+  object-fit: contain;
+  border-radius: var(--style-radius-surface);
+}

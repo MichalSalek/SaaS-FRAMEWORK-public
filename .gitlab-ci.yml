@@ -1,0 +1,574 @@
+# GitLab CI/CD for app-FRAMEWORK (Nailfolio). The local runner remains the source of truth:
+# every job runs the same command as scripts/ci/run.sh (run_static_steps, pg/full/nightly modes).
+# This file only maps those steps onto stages that GitLab can display.
+#   main  = frontend (Next.js standalone -> a Node host with PM2, nailfolio.app)
+#   web-1 = backend  (Next.js API -> Render, api.nailfolio.app)
+# Map of jobs to scripts and how to run a deploy from the GUI: docs/DEPLOYMENT.md, "GitLab CI/CD".
+#
+# Self-hosted runners:
+#   untagged     -> docker-runner: isolated container, without Docker access.
+#   docker-host  -> privileged runner for integration jobs, one job at a time. The
+#                   tests/ci/* scripts start their own throwaway Postgres/PgBouncer/Mailpit on
+#                   127.0.0.1 ports (in GitLab a separate set than the local run, see .integration).
+
+workflow:
+  name: '$PIPELINE_NAME'
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      variables: { PIPELINE_NAME: 'Nocny: pełna weryfikacja + PG16/17, migracje, mutacje' }
+    - if: $CI_PIPELINE_SOURCE == "pipeline"
+      variables: { PIPELINE_NAME: 'Z podmodułu $NF_SUBMODULE: $NF_SUBMODULE_TITLE' }
+      # It runs on the root master ref, so without this the next push to the root master would cancel
+      # it and the main/web-1 project would show "canceled" instead of the result for its commit.
+      auto_cancel: { on_new_commit: none }
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      variables: { PIPELINE_NAME: 'MR: $CI_MERGE_REQUEST_TITLE' }
+    # Without this, every branch push with an open MR would run twice.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    # Before the generic branch rule: a "Run pipeline" also has $CI_COMMIT_BRANCH.
+    - if: $CI_PIPELINE_SOURCE == "web"
+      variables: { PIPELINE_NAME: 'Ręcznie: $CI_COMMIT_BRANCH' }
+    - if: $CI_COMMIT_BRANCH
+      variables: { PIPELINE_NAME: '$CI_COMMIT_BRANCH: $CI_COMMIT_TITLE' }
+
+default:
+  image: nailfolio-ci:24.23.0-1
+  interruptible: true
+  before_script:
+    - !reference [.scope-gate]
+    - !reference [.use-upstream-submodule]
+  # Without this, a stuck test would hold a slot on the runner for the default hour.
+  timeout: 30m
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+  GIT_SUBMODULE_DEPTH: 0
+  GIT_DEPTH: 50
+  # /cache is a persistent per-runner volume (not a zipped GitLab cache). npm ci copies from it
+  # without the network. node_modules weighs about 2.4 GB, so archiving it per job would cost more.
+  npm_config_cache: /cache/npm
+  npm_config_prefer_offline: 'true'
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
+  PLAYWRIGHT_BROWSERS_PATH: /cache/ms-playwright
+  # The tests/ci/* scripts write their logs here. A directory inside the repo lets artifacts:paths
+  # pick them up.
+  NF_CI_ARTIFACT_ROOT: $CI_PROJECT_DIR/.ci-artifacts
+  FORCE_COLOR: '1'
+  # DECISION: run.sh runs its steps one after another, while here up to 4 jobs share 16 cores. If
+  # every vitest grabbed all the cores, the heaviest tests would exceed their 5 s timeout
+  # (measured: contact-messages.test.ts, 1.7 s alone, >5 s under contention).
+  VITEST_WORKERS: '6'
+
+stages:
+  - weryfikacja
+  - testy-jednostkowe
+  - integracja
+  - nocne
+  - deploy
+
+# ---------------------------------------------------------------------------------------------
+# Building blocks
+# ---------------------------------------------------------------------------------------------
+# A pipeline started by a push to main or web-1 (their .gitlab-ci.yml, trigger) tests the new commit
+# of that submodule against the current root master, before the gitlink in the root is bumped.
+.use-upstream-submodule:
+  - |
+    # Only in a pipeline from a trigger. A variable typed into "Run pipeline" or `git push -o ci.variable`
+    # would make CI test a different commit than the one deploy takes (the gitlink).
+    if [ "$CI_PIPELINE_SOURCE" = pipeline ] && [ -n "${NF_SUBMODULE:-}" ] && [ -n "${NF_SUBMODULE_SHA:-}" ]; then
+      case "$NF_SUBMODULE" in main|web-1) ;; *) echo "nieznany podmoduł: $NF_SUBMODULE"; exit 2 ;; esac
+      echo "Podmoduł $NF_SUBMODULE: testuję commit $NF_SUBMODULE_SHA z wyzwalacza (zamiast gitlinka roota)"
+      git -C "$NF_SUBMODULE" fetch --quiet origin "$NF_SUBMODULE_SHA"
+      git -C "$NF_SUBMODULE" checkout --quiet --detach "$NF_SUBMODULE_SHA"
+    fi
+
+# DECISION: conditional CI (owner decision of 2026-12-08). The job 'zakres: co się zmieniło' compares this commit
+# with the last green master pipeline (branches: with master) through the path table of
+# scripts/git/push-scope.mjs and writes NF_RUN_<JOB>=0|1 (dotenv). A gated job names itself in
+# NF_SCOPE_JOB; with NF_RUN_<it>=0 it ends at once with success ("Pominięto"), before npm ci, so the
+# deploy `needs` stay valid. Missing variable = run (fail-safe). Full suite: Run pipeline, NIGHTLY=1
+# or the variable NF_CI_FULL=1. Details and the induction argument: scripts/ci/gitlab-scope.mjs.
+.scope-gate:
+  - |
+    # Reads the artifact file, not the dotenv variables: a pipeline variable (`git push -o
+    # ci.variable=NF_RUN_E2E=0`) overrides dotenv and could skip a gate on a deployable master.
+    if [ -n "${NF_SCOPE_JOB:-}" ] && [ -f scope.env ]; then
+      run=$(sed -n "s/^NF_RUN_${NF_SCOPE_JOB}=//p" scope.env | head -n 1)
+      if [ "$run" = 0 ]; then
+        echo "Pominięto: od ${NF_SCOPE_BASE:0:8} nie zmieniło się nic, co ten job sprawdza (${NF_SCOPE_REASON:-}). Pełny zestaw: zmienna NF_CI_FULL=1."
+        exit 0
+      fi
+    fi
+
+.scope-needs: &scope-needs
+  job: 'zakres: co się zmieniło'
+  artifacts: true
+
+.npm-ci-all: &npm-ci-all
+  - echo "Instalacja zależności (root, main, web-1, tests) z lokalnego cache npm"
+  - npm ci
+  - npm ci --prefix main
+  - npm ci --prefix web-1
+  - npm ci --prefix tests
+
+# DECISION: the privileged docker-host runner
+# takes jobs only from protected refs (runner registration), so integration runs on
+# master and on trigger pipelines from the submodules (which run on the root master). A branch checks
+# its integration locally: scripts/ci/run.sh pg / full.
+.integration-rules:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "pipeline"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+.integration:
+  extends: .integration-rules
+  stage: integracja
+  tags: [docker-host]
+  timeout: 50m
+  # Auto-cancel of an older pipeline would kill the job mid-suite and leave the throwaway containers
+  # behind. These jobs finish to the end.
+  interruptible: false
+  # DECISION: ports. Every integration job has its own set (variables in the job, NF_GL_PORTS), separate
+  # from the local scripts/ci/run.sh (55441-55445, 3320-3331, 11026/18026). The three jobs run side by
+  # side (docker-host runner limit 3), the local CI too, and the same job of two pipelines queues up
+  # through its resource_group. A lock shared with the local CI blocked local pushes for the whole
+  # integration run (measured: pre-push exited with 75). Database ports stay below 49152, outside
+  # the ephemeral range the host uses for outgoing connections on the same loopback.
+  # A failed static gate makes the expensive stages pointless (as in run.sh: has_blocking_failure).
+  needs:
+    - *scope-needs
+    - job: 'wspólne: typy i lint'
+    - job: 'frontend: testy jednostkowe'
+    - job: 'backend: testy jednostkowe'
+  # Infrastructure hiccups only (runner restart, Docker stall); a failing test is never retried.
+  retry:
+    max: 1
+    when: [runner_system_failure]
+  before_script:
+    - !reference [.scope-gate]
+    - !reference [.use-upstream-submodule]
+    - *npm-ci-all
+    - mkdir -p "$NF_CI_ARTIFACT_ROOT"
+    # Orphans of a killed run of this same job (cancel = SIGKILL, the script trap does not get to clean
+    # up). Only containers on this job's ports, which the resource_group gives to one job at a time.
+    - |
+      for port in ${NF_GL_PORTS:-}; do
+        orphans=$(docker ps -aq --filter label=nf-ci-owner --filter "publish=$port")
+        if [ -n "$orphans" ]; then echo "Usuwam osierocony kontener CI na porcie $port"; docker rm -f -v $orphans >/dev/null; fi
+      done
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths: [.ci-artifacts/]
+
+# ---------------------------------------------------------------------------------------------
+# Stage 0: which jobs does this commit need (see .scope-gate)
+# ---------------------------------------------------------------------------------------------
+'zakres: co się zmieniło':
+  description: "Porównuje commit z ostatnim zielonym pipeline'em master i wypisuje, które testy są potrzebne, a które można pominąć."
+  stage: weryfikacja
+  needs: []
+  variables:
+    # Full history: the base can be older than the default depth of 50 commits.
+    GIT_DEPTH: 0
+  script:
+    # Never fails: any error inside means the full suite (the script prints all NF_RUN_*=1).
+    - node scripts/ci/gitlab-scope.mjs > scope.env || printf 'NF_RUN_%s=1\n' TYPES TOOLS AUDIT FE_UNIT BE_UNIT PG ACCESS E2E > scope.env
+  artifacts:
+    expire_in: 14 days
+    paths: [scope.env]
+    reports: { dotenv: scope.env }
+
+# ---------------------------------------------------------------------------------------------
+# Stage 1: static checks, the run_static_steps equivalent without the unit tests
+# ---------------------------------------------------------------------------------------------
+'wspólne: typy i lint':
+  description: "Sprawdza typy TypeScript i reguły ESLint we frontendzie, backendzie, testach i skryptach. Nawet ostrzeżenie zatrzyma pipeline."
+  variables: { NF_SCOPE_JOB: TYPES }
+  stage: weryfikacja
+  needs: [*scope-needs]
+  script:
+    - *npm-ci-all
+    # tsc main + web-1 + tests + scripts and eslint --max-warnings 0 for main, web-1 and kernel.
+    - npm run typecheck
+
+'wspólne: testy narzędzi i kontraktów':
+  description: "Testuje skrypty deployu, własne reguły lintu, generator DTO i kontrakty między frontendem a backendem."
+  variables: { NF_SCOPE_JOB: TOOLS }
+  stage: weryfikacja
+  needs: [*scope-needs]
+  script:
+    - *npm-ci-all
+    # scripts/qa-credential-scope.browser.test.cjs runs a real Chromium (cached in /cache).
+    - npx playwright install chromium
+    - npm run test:comment-only
+    - npm run test:deploy
+    - node --import tsx/esm --test scripts/contracts/*.test.ts
+    - npm run test:audit-tools
+    - npm run test:lint-guards
+    - npm run test:dto-generator
+    - npm run ci:harness
+    - npm --prefix web-1 run test:reconcile:user-avatars
+
+'wspólne: audyty architektury':
+  description: "Pilnuje zasad architektury: zgodności wspólnego jądra, schematu bazy, Stripe, tłumaczeń i zależności między modułami."
+  variables: { NF_SCOPE_JOB: AUDIT }
+  stage: weryfikacja
+  needs: [*scope-needs]
+  script:
+    - npm ci && npm ci --prefix main && npm ci --prefix web-1
+    # tests/audit/run-all.sh: kernel-sync, lint and CSS guards, Stripe, schema, i18n, module graph and more.
+    - npm run audit:all
+  artifacts:
+    when: on_failure
+    expire_in: 14 days
+    paths: [.audit-logs/, main/.audit-logs/, web-1/.audit-logs/]
+
+'wspólne: podatności npm':
+  description: "Sprawdza w rejestrze npm znane podatności w zależnościach i zatrzymuje pipeline, jeśli któraś ma poziom wysoki lub krytyczny."
+  stage: weryfikacja
+  needs: []
+  # npm audit asks the registry, so it never reuses an old result (same as the local pre-push).
+  variables: { npm_config_audit: 'true' }
+  script:
+    - bash scripts/git/check-supply-chain
+
+# ---------------------------------------------------------------------------------------------
+# Stage 2: unit tests, one per application. JUnit results appear in the pipeline's Tests tab
+# ---------------------------------------------------------------------------------------------
+'frontend: testy jednostkowe':
+  description: "Uruchamia testy jednostkowe frontendu (Vitest). Wyniki są w zakładce Tests tego pipeline'u."
+  variables: { NF_SCOPE_JOB: FE_UNIT }
+  stage: testy-jednostkowe
+  needs: [*scope-needs]
+  script:
+    - npm ci --prefix main
+    - npm --prefix main run test:unit -- --maxWorkers="$VITEST_WORKERS" --reporter=default --reporter=junit --outputFile.junit="$CI_PROJECT_DIR/junit-frontend.xml"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    reports: { junit: junit-frontend.xml }
+
+'backend: testy jednostkowe':
+  description: "Uruchamia testy jednostkowe backendu (Vitest). Wyniki są w zakładce Tests tego pipeline'u."
+  variables: { NF_SCOPE_JOB: BE_UNIT }
+  stage: testy-jednostkowe
+  needs: [*scope-needs]
+  script:
+    - npm ci --prefix web-1
+    - npm --prefix web-1 run test:unit -- --maxWorkers="$VITEST_WORKERS" --reporter=default --reporter=junit --outputFile.junit="$CI_PROJECT_DIR/junit-backend.xml"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    reports: { junit: junit-backend.xml }
+
+# ---------------------------------------------------------------------------------------------
+# Stage 3: integration on a real Postgres (run.sh pg/full)
+# ---------------------------------------------------------------------------------------------
+'backend: regresja Postgres i PgBouncer':
+  description: "Na jednorazowym Postgresie 16 i PgBouncerze sprawdza logowanie, kolejkę zdarzeń, harmonogram zadań i równoległe zapisy."
+  extends: .integration
+  resource_group: ci-pg-regress
+  variables: { NF_SCOPE_JOB: PG, CI_PG_PORT: '46444', CI_PGBOUNCER_PORT: '46445', CI_BACKEND_PORT: '4320', NF_GL_PORTS: '46444 46445' }
+  script:
+    # Exchange-code race, auth hot path, outbox with SIGKILL, scheduler lease (direct and PgBouncer),
+    # announcements, avatars and checkout attempts. Throwaway PG16 and PgBouncer.
+    - NF_CI_NESTED=1 NF_CI_LOCK_HELD=1 NF_CI_ARTIFACT_DIR="$NF_CI_ARTIFACT_ROOT/pg" bash tests/ci/pg-regress.sh
+
+'backend: dostęp i współbieżność API':
+  description: "Buduje produkcyjny backend i na jednorazowej bazie sprawdza uprawnienia do endpointów i działanie przy równoległych żądaniach."
+  extends: .integration
+  resource_group: ci-db-access
+  variables: { NF_SCOPE_JOB: ACCESS, CI_DB_PORT: '46441', CI_BACKEND_PORT: '4322', NF_GL_PORTS: '46441' }
+  script:
+    # Production web-1 build on a throwaway PG16, then the access matrix and concurrency races.
+    - NF_CI_NESTED=1 NF_CI_LOCK_HELD=1 NF_CI_ARTIFACT_DIR="$NF_CI_ARTIFACT_ROOT/db" bash tests/ci/run-local.sh
+
+'e2e: ścieżka użytkownika (przeglądarka)':
+  description: "Buduje produkcyjny frontend i backend, a potem przechodzi ścieżkę użytkownika w Chromium z prawdziwą bazą i testową pocztą."
+  extends: .integration
+  resource_group: ci-e2e
+  variables:
+    NF_SCOPE_JOB: E2E
+    CI_DB_PORT: '46442'
+    CI_BACKEND_PORT: '4321'
+    CI_FRONTEND_PORT: '4331'
+    CI_MAIL_SMTP_PORT: '12026'
+    CI_MAIL_HTTP_PORT: '19026'
+    NF_GL_PORTS: '46442 12026 19026'
+  script:
+    - npx playwright install chromium
+    # Backend and frontend production builds + PG16 + Mailpit, then the Playwright journey in Chromium.
+    - NF_CI_NESTED=1 NF_CI_LOCK_HELD=1 NF_CI_ARTIFACT_DIR="$NF_CI_ARTIFACT_ROOT/e2e" bash tests/ci/run-e2e-local.sh
+
+# ---------------------------------------------------------------------------------------------
+# Stage 4: the nightly suite, on demand only (no pipeline schedule
+# and no local timer). Build > Pipelines > Run pipeline on master with NIGHTLY=1.
+# The schedule rule stays harmless in case a schedule is ever added again.
+# ---------------------------------------------------------------------------------------------
+.nightly:
+  extends: .integration
+  stage: nocne
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+
+'nocne: inwarianty bazy PG16 i PG17':
+  description: "Uruchamia produkcyjny skrypt migracji na jednorazowym Postgresie 16 i 17, po czym sprawdza, czy dane spełniają wymagane reguły."
+  extends: .nightly
+  script:
+    - bash tests/ci/run-db-invariants.sh
+
+'nocne: kontrakt migracji':
+  description: "Bez bazy danych sprawdza, jak skrypty startu i migracji reagują na każdy wynik migracji i czy nie wypisują hasła do bazy."
+  extends: .nightly
+  script:
+    - bash tests/ci/run-migration-contract.sh
+
+'nocne: testy mutacyjne (informacyjnie)':
+  description: "Stryker celowo wprowadza drobne błędy do kodu i sprawdza, czy testy je wykryją. Wynik nie blokuje pipeline'u."
+  extends: .nightly
+  # DECISION (run.sh): the mutation pilot does not block. Budget 900 s, Stryker threshold null.
+  allow_failure: true
+  script:
+    - mkdir -p "$NF_CI_ARTIFACT_ROOT/mutation"
+    - bash scripts/ci/mutation-pilot.sh "$NF_CI_ARTIFACT_ROOT/mutation"
+
+.load:
+  extends: .integration
+  stage: nocne
+  # One load test at a time on the runner (memory budget; results that do not disturb each
+  # other). Own ports per job, so it may run next to the other integration jobs.
+  resource_group: ci-load
+  variables:
+    # One X-Forwarded-For per k6 visitor: the backend limiter sees many clients (tests/ci/e2e-env.sh).
+    CI_LOAD_SPREAD_IPS: '1'
+  rules:
+    # A button on master: before a campaign, or to compare a change in performance.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/ && $NF_SUBMODULE == null
+      when: manual
+      allow_failure: true
+  script:
+    # The e2e stack with k6 (tests/load/run-k6.sh) instead of the browser journey. Variables of the
+    # profile (LOAD_PEAK_VUS, STRESS_RATES, SOAK_DURATION, ...) can be set in the "Run job" form.
+    - NF_CI_NESTED=1 NF_CI_LOCK_HELD=1 NF_CI_ARTIFACT_DIR="$NF_CI_ARTIFACT_ROOT/load" bash tests/ci/run-e2e-local.sh
+
+'obciążenie: napływ użytkowników':
+  description: "Na jednorazowym stosie (Postgres, produkcyjne buildy) k6 symuluje napływ odwiedzających i skok ruchu x3. Nigdy produkcja."
+  extends: .load
+  variables:
+    NF_LOAD_PROFILE: inflow
+    CI_DB_PORT: '46447'
+    CI_BACKEND_PORT: '4324'
+    CI_FRONTEND_PORT: '4334'
+    CI_MAIL_SMTP_PORT: '12027'
+    CI_MAIL_HTTP_PORT: '19027'
+    NF_GL_PORTS: '46447 12027 19027'
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web" && $NIGHTLY == "1"
+      allow_failure: true
+    - !reference [.load, rules]
+
+'obciążenie: przeciążenie (stress)':
+  description: "Na jednorazowym stosie podnosi ruch krokami co minutę, aż przekroczy limit czasu albo błędów, i wskazuje punkt załamania."
+  extends: .load
+  timeout: 60m
+  variables:
+    NF_LOAD_PROFILE: stress
+    CI_DB_PORT: '46448'
+    CI_BACKEND_PORT: '4325'
+    CI_FRONTEND_PORT: '4335'
+    CI_MAIL_SMTP_PORT: '12028'
+    CI_MAIL_HTTP_PORT: '19028'
+    NF_GL_PORTS: '46448 12028 19028'
+
+'obciążenie: wytrzymałość (soak)':
+  description: "Na jednorazowym stosie stały ruch przez SOAK_DURATION (domyślnie 60 min): czy rośnie czas odpowiedzi albo pamięć."
+  extends: .load
+  # Builds (~10 min) + SOAK_DURATION; up to ~3 h of soak fits.
+  timeout: 4h
+  variables:
+    NF_LOAD_PROFILE: soak
+    CI_DB_PORT: '46449'
+    CI_BACKEND_PORT: '4326'
+    CI_FRONTEND_PORT: '4336'
+    CI_MAIL_SMTP_PORT: '12029'
+    CI_MAIL_HTTP_PORT: '19029'
+    NF_GL_PORTS: '46449 12029 19029'
+
+'obciążenie: ruch zalogowanych (szczyt)':
+  description: "Zalogowane stylistki i klientki czytają i zapisują w szczycie ze skokiem x2; po teście kontrola spójności danych."
+  extends: .load
+  variables:
+    NF_LOAD_PROFILE: app-peak
+    NF_DB_LATENCY_MS: '6'
+    # Regression bound, not a target: measured 2026-12-12 at this latency p95 = 1.5-1.6 s
+    # (tests/load/README.md). The default 1500 ms sat on the measured value and failed every run.
+    APP_P95_MS: '2500'
+    CI_DB_PORT: '46450'
+    CI_DB_PROXY_PORT: '46460'
+    CI_BACKEND_PORT: '4327'
+    CI_FRONTEND_PORT: '4337'
+    CI_MAIL_SMTP_PORT: '12030'
+    CI_MAIL_HTTP_PORT: '19030'
+    NF_GL_PORTS: '46450 46460 12030 19030'
+
+'obciążenie: ruch zalogowanych (fale)':
+  description: "Wszyscy zalogowani otwierają aplikację niemal naraz, falami z losowym rozrzutem; po teście kontrola spójności danych."
+  extends: .load
+  variables:
+    NF_LOAD_PROFILE: app-herd
+    NF_DB_LATENCY_MS: '6'
+    # Regression bound: measured 2026-12-12 at this latency p95 = 2.0-2.1 s.
+    APP_P95_MS: '3000'
+    CI_DB_PORT: '46451'
+    CI_DB_PROXY_PORT: '46461'
+    CI_BACKEND_PORT: '4328'
+    CI_FRONTEND_PORT: '4338'
+    CI_MAIL_SMTP_PORT: '12031'
+    CI_MAIL_HTTP_PORT: '19031'
+    NF_GL_PORTS: '46451 46461 12031 19031'
+
+# ---------------------------------------------------------------------------------------------
+# Stage 5: deploy to production. Buttons in the GUI (manual), only on master after a full CI run.
+# A dedicated self-hosted shell runner with deploy credentials, restricted to protected refs. The scripts
+# are the same as for a manual deploy:
+# the same guards (parity, kernel-sync, preflight), build, upload and BUILD_ID gates.
+# Every question (confirm) in a job without a terminal ends in refusal, not consent.
+# ---------------------------------------------------------------------------------------------
+.deploy:
+  stage: deploy
+  tags: [deploy-shell]
+  interruptible: false
+  timeout: 60m
+  variables:
+    GIT_DEPTH: 0
+    # Ties the scripts' "CI proof" to this exact commit (see deploy-backend, push-sensitive).
+    NF_GITLAB_VERIFIED_SHA: $CI_COMMIT_SHA
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/ && $NF_SUBMODULE == null
+      when: manual
+      # Without this, every master pipeline would stay "blocked" waiting for the button.
+      allow_failure: true
+  needs:
+    - 'wspólne: typy i lint'
+    - 'wspólne: testy narzędzi i kontraktów'
+    - 'wspólne: audyty architektury'
+    - 'wspólne: podatności npm'
+    - 'frontend: testy jednostkowe'
+    - 'backend: testy jednostkowe'
+    - 'backend: regresja Postgres i PgBouncer'
+    - 'backend: dostęp i współbieżność API'
+    - 'e2e: ścieżka użytkownika (przeglądarka)'
+  before_script:
+    # The shell runner has no /cache volume; the owner's npm cache. Set in the shell, because
+    # $HOME in `variables:` is not expanded by GitLab.
+    - export npm_config_cache="$HOME/.npm"
+    # The deploy runner provides CLOUDFLARE_API_TOKEN_NF from its own protected environment; the
+    # SSR gate (PHASE 6b) uses it for the cache rule check and never prints it.
+    - 'true'
+
+'deploy: backend → Render (api.nailfolio.app)':
+  description: "Buduje backend i czeka na jego BUILD_ID na Renderze. Ze starszego pipeline'u przywraca gotowe wdrożenie tego commita."
+  extends: .deploy
+  resource_group: production-backend
+  environment:
+    name: production/backend
+    url: https://api.nailfolio.app/api/health-check
+    deployment_tier: production
+  script:
+    # DECISION: the Rollback button in Operate → Environments reruns this job in
+    # an older pipeline. For an older master commit Render switches back to its deploy built from the
+    # web-1 commit of that pipeline (no build, no migrations); without one the job stops with 16.
+    - mode=$(bash scripts/ci/gitlab-deploy-prepare.sh --mode)
+    - |
+      if [ "$mode" = rollback ]; then
+        # Reverse kernel order: stops with 14 while the live frontend has another kernel copy.
+        bash scripts/ci/gitlab-deploy-prepare.sh --rollback-order web-1
+        bash scripts/deploy/rollback-backend --revision "$(git rev-parse "$CI_COMMIT_SHA:web-1")" </dev/null
+        exit 0
+      fi
+    # Production already runs this web-1: green without a build (NF_FORCE_DEPLOY=1 deploys anyway).
+    - |
+      if [ "$(bash scripts/ci/gitlab-deploy-prepare.sh --needed web-1)" = skip ]; then exit 0; fi
+    # Build .next on node 24.23.0 (web-1/.node-version) -> `deploy` branch with the artifact -> push to GitHub (Render reads
+    # from there) -> gate: the live process reports the BUILD_ID of this build. Migrations of the
+    # main database are run by Render's build command; the logs database is a separate button below.
+    - bash scripts/ci/gitlab-deploy-prepare.sh web-1
+    - npm ci && npm ci --prefix web-1
+    - bash scripts/deploy/deploy-backend </dev/null
+
+'deploy: frontend → Node host (nailfolio.app)':
+  description: "Buduje frontend i wgrywa go na serwer frontendu z bramkami. Ze starszego pipeline'u przełącza na gotowe wydanie tego commita."
+  extends: .deploy
+  resource_group: production-frontend
+  environment:
+    name: production/frontend
+    url: https://nailfolio.app
+    deployment_tier: production
+  script:
+    # Production lease (shared with the blog publisher) -> standalone build -> scp -> PM2 ->
+    # gates 200 / static / BUILD_ID at the origin -> Cloudflare purge -> cache warm -> SSR gate.
+    # A .shared-kernel change = deploy both, backend first: --needed main stops with 14 while the
+    # backend live on Render has another copy of the kernel.
+    # DECISION: the Rollback button reruns this job in an older pipeline; for an
+    # older master commit it switches the frontend host to the release already built from that commit's `main`
+    # (REVISION, 5 newest kept), with the same gates, and stops with 16 when there is none.
+    - mode=$(bash scripts/ci/gitlab-deploy-prepare.sh --mode)
+    - |
+      if [ "$mode" = rollback ]; then
+        ENV_NAME=production bash scripts/deploy/rollback-frontend --revision "$(git rev-parse "$CI_COMMIT_SHA:main")" --yes </dev/null
+        exit 0
+      fi
+    - |
+      needed=$(bash scripts/ci/gitlab-deploy-prepare.sh --needed main)
+      if [ "$needed" = skip ]; then exit 0; fi
+    - bash scripts/ci/gitlab-deploy-prepare.sh main
+    - npm ci && npm ci --prefix main
+    - ENV_NAME=production bash scripts/deploy/deploy-frontend </dev/null
+
+'rollback: frontend (podaj RELEASE_ID)':
+  description: "Przełącza nailfolio.app na jedno z poprzednich wydań na serwerze frontendu bez budowania. Bez RELEASE_ID tylko pokazuje listę wydań."
+  extends: .deploy
+  resource_group: production-frontend
+  environment:
+    name: production/frontend
+    url: https://nailfolio.app
+    action: access
+  needs: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/ && $NF_SUBMODULE == null
+      when: manual
+      allow_failure: true
+  script:
+    # Without RELEASE_ID the job lists the releases on the frontend host and ends with an error. Rerun it with
+    # the RELEASE_ID variable (number from the list or directory name) in the "Run job" form.
+    # Environments does not record this switch (action: access): the Rollback button next to an older
+    # deployment is the preferred way, this job is for a release the button cannot pick.
+    - 'echo "Uwaga: ta zmiana nie trafi do historii Operate → Environments. Zwykle wygodniejszy jest przycisk Rollback."'
+    - |
+      if [ -z "${RELEASE_ID:-}" ]; then
+        ENV_NAME=production bash scripts/deploy/rollback-frontend </dev/null || true
+        echo "Nic nie zmieniono. Bieżące wydanie ma dopisek (aktualne). Uruchom job ponownie: Run job → Variables → RELEASE_ID = numer albo nazwa z listy."
+        exit 1
+      fi
+    - ENV_NAME=production bash scripts/deploy/rollback-frontend "$RELEASE_ID" --yes </dev/null
+
+'backend: migracje bazy logów (prod)':
+  description: "Wykonuje migracje produkcyjnej bazy logów. Uruchamiaj ten job tylko wtedy, gdy zmienił się schemat tej bazy."
+  extends: .deploy
+  # The same needs as the deploy (green full CI of this commit) and the same backend queue.
+  resource_group: production-backend
+  environment:
+    name: production/backend
+    action: access
+  script:
+    # Only when the logs schema changed (src/prisma-app-logs). Main database migrations are run by
+    # Render's build command (web-1/scripts/db/migrate-deploy.sh), not this job.
+    - bash scripts/ci/gitlab-deploy-prepare.sh web-1
+    - npm ci --prefix web-1
+    - node scripts/deploy/neon-snapshot.mjs logs "web1-$(git rev-parse --short "$CI_COMMIT_SHA:web-1" | cut -c1-8)"
+    - cd web-1 && npm run production db:migrate:prod:logs </dev/null

@@ -1,0 +1,22 @@
+/* The folded „Usunięte i odrzucone” section under the client list. The disclosure is its own
+   white box; inside it the hint and the rows stand on that surface. The box gives its panel no
+   side padding, so the body takes the trigger's inline inset and the text lines up with the title. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding-inline: var(--space-16);
+}
+
+.hint {
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+
+/* Rows stand flush with the hint text: the body provides the inline padding. */
+.list {
+  --nav-list-surface: transparent;
+  --nav-list-radius: 0;
+  --nav-row-pad-inline: 0px;
+  --nav-row-end-pad: 0px;
+}

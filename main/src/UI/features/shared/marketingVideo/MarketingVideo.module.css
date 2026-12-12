@@ -1,0 +1,163 @@
+/* The film is a 9:16 stage plus a fixed 64 px footer. The footer keeps the play CTA outside
+   the illustration and reserves the same height before and after activation, so starting
+   playback cannot move the hero. Before playback the footer shows 0:00 and the film length, so it
+   reads as a player bar; the cover above carries the play button and the title. */
+.videoBlock {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.frame {
+  position: relative;
+  width: 100%;
+  max-width: 360px;
+  overflow: hidden;
+  --color-focus-ring: var(--color-accent-on-ink);
+  background: var(--color-ink);
+  color: var(--color-on-ink);
+  border-radius: var(--style-radius-surface);
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  background: var(--color-ink);
+  --color-focus-ring: var(--color-accent-on-ink);
+}
+
+.video {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.video::-webkit-media-controls-download-button,
+.video::-webkit-media-controls-playback-rate-button {
+  display: none;
+}
+
+.footer {
+  flex: 0 0 var(--space-32);
+  height: var(--space-32);
+  display: flex;
+  align-items: center;
+  background: var(--color-ink);
+  color: var(--color-on-ink);
+  --color-focus-ring: var(--color-accent-on-ink);
+}
+
+.playOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-16);
+  padding: var(--space-24);
+  border: 0;
+  /* DECISION: the cover must read as a film, not as a still. A flat dimmer (no gradient, see the
+     flat-fill rule) darkens the light poster so the white play button and the caption keep
+     >= 4.5:1 even over the palest poster area (paper-white at 60% ink = about 5.4:1). */
+  background: color-mix(in oklch, var(--color-ink) 60%, transparent);
+  color: var(--color-on-ink);
+  cursor: pointer;
+  --color-focus-ring: var(--color-accent-on-ink);
+  transition: background-color var(--transition-fast);
+}
+
+.playOverlay:hover {
+  background: color-mix(in oklch, var(--color-ink) 52%, transparent);
+}
+
+.playOverlay:focus-visible {
+  outline: var(--style-border-ring) solid var(--color-accent-on-ink);
+  outline-offset: calc(var(--space-4) * -1);
+}
+
+/* 80 px (--space-80) round target, well above the 44 px floor; the whole cover is the real click area. */
+.playButton {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-80);
+  height: var(--space-80);
+  border-radius: var(--style-radius-pill);
+  background: var(--color-on-ink);
+  color: var(--color-ink);
+  transition: transform var(--transition-fast);
+}
+
+/* The filled triangle is optically centred: its mass sits left of the box centre. */
+.playButton svg {
+  display: block;
+  margin-left: var(--space-4);
+}
+
+.playOverlay:hover .playButton,
+.playOverlay:focus-visible .playButton {
+  transform: scale(1.08);
+}
+
+.playOverlay:active .playButton {
+  transform: scale(0.96);
+}
+
+.coverTitle {
+  font-family: var(--font-heading);
+  font-size: var(--text-lg);
+  line-height: var(--leading-body);
+  text-align: center;
+}
+
+.time {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-8);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  /* tnum-allow: playback time updates in place; digits and a colon */
+  font-variant-numeric: tabular-nums;
+}
+
+.error {
+  --color-focus-ring: var(--color-text-primary);
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-16);
+  padding: var(--space-24);
+  text-align: center;
+  background: var(--color-bg-paper);
+  color: var(--color-text-primary);
+}
+
+.error p {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+}
+
+@media (min-width: 1024px) {
+  .videoBlock {
+    width: min(360px, calc((100svh - 200px) * 9 / 16));
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "description": "First Load JS budget per route, in gzip bytes: the measured value after the 2026-12 bundle reduction plus 5 percent headroom. Checked by `npm run check:bundle-budget` after `next build --webpack` (scripts/bundle-budget.mjs). Raise a number only with a reason in the commit; see docs/TESTS/BUNDLE_BASELINE_2026-12.md.",
+  "metric": "gzip bytes of the unique JS files of _app + route + lowPriorityFiles in .next/build-manifest.json",
+  "headroomPercent": 5,
+  "routes": {
+    "/": 432254,
+    "/pricing": 414876,
+    "/blog": 367933,
+    "/app": 400269
+  }
+}

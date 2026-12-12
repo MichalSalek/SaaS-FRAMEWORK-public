@@ -1,0 +1,36 @@
+/* DECISION: zero specificity for the default colour. A consumer class (`className`) sets the link
+ * colour; at equal specificity the winner depended on stylesheet order between chunks, and on the
+ * home client strip (ink panel, >=1280px) the atom's `inherit` won and painted the link in the
+ * paper ink, invisible on the panel (qa-invisible-text-probe, 2026-12-10). */
+:where(.link) {
+  color: inherit;
+}
+
+.link:any-link {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  max-width: 100%;
+  white-space: normal;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-skip-ink: auto;
+}
+
+.label {
+  min-width: 0;
+}
+
+.arrow {
+  flex: 0 0 1em;
+  width: 1em;
+  height: 1em;
+  margin-top: calc((1lh - 1em) / 2);
+  transition: transform var(--duration-200) var(--ease-entrance);
+}
+
+.link:hover .arrow,
+.link:focus-visible .arrow {
+  transform: translateX(var(--space-4));
+}

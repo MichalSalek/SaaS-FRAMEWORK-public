@@ -1,0 +1,8 @@
+/* Same header rhythm as the home page section headers (HomePage.module.css .sectionHeader). */
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(12px, 1.4vw, 18px);
+  max-width: calc(60 * var(--ch-body));
+  margin: 0 0 var(--lp-rhythm);
+}
