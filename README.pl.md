@@ -127,11 +127,15 @@ Operacja domenowa zwraca `OperationResult` z danymi lub nazwanym powodem niepowo
 | Dwa procesy próbują wykonać to samo zadanie cykliczne | Odnawialna dzierżawa w bazie wskazuje właściciela zadania. Po jej wygaśnięciu inny proces może przejąć pracę. Test przerywa proces właściciela i mierzy, kiedy następny proces może uzyskać dzierżawę. [Implementacja w SQL](web-1/src/application/scheduler/job-lease.sql.ts) / [Testy wieloprocesowe](web-1/tests/postgres/job-lease.test.ts) |
 | Dwie operacje równocześnie zapisują te same rekordy | API określa kolejność blokowania rekordów. Przy wybranych konfliktach ponawia całą transakcję. Ponawiany fragment może wykonywać tylko pracę w bazie, bo wywołanie usługi zewnętrznej mogłoby powtórzyć jej skutek. [Kolejność blokad](web-1/src/application/db/LOCK_GRAPH.md) / [Obsługa transakcji zapisu](web-1/src/application/db/with-write-tx.ts) |
 
+Artykuł z ilustracjami: [Webhook Stripe przychodzi dwa razy. Jak obsłużyć go raz](https://michalsalek.com/pl/blog/stripe-webhook-delivered-twice/).
+
 ### Przepustowość pod obciążeniem
 
 Testy obciążeniowe uruchamiają k6 na jednorazowej kopii środowiska: produkcyjnych buildach, PostgreSQL i testowej skrzynce pocztowej. Pośrednik dodaje opóźnienie połączenia z bazą zmierzone na produkcji, około 6 ms w każdą stronę, bo lokalna baza odpowiada zbyt szybko, żeby powstała kolejka do połączeń. Zalogowane stylistki i klientki jednocześnie czytają i zapisują dane. Po każdym przebiegu skrypt porównuje zapisane liczniki z policzonymi wierszami, potwierdzone zapisy z zawartością bazy i przeszukuje log backendu pod kątem zakleszczeń, konfliktów serializacji i wyczerpanej puli połączeń. [Opis testów obciążeniowych](tests/load/README.md) / [Kontrola spójności](tests/load/app-actors.ts) / [Scenariusze](tests/load/app.js)
 
 Pierwsze pomiary pokazały dwa problemy. Każde żądanie czekało na około dziesięć kolejnych zapytań przy puli pięciu połączeń, a wysyłka wiadomości w izolacji SERIALIZABLE kończyła się konfliktem HTTP 409 dla 24% wiadomości, gdy 300 osób otworzyło aplikację w ciągu dwóch sekund. Mniej zapytań przy uwierzytelnieniu, pula dziesięciu połączeń i wysyłka wiadomości pod dwiema blokadami wierszy w READ COMMITTED podniosły punkt załamania z 35 do 74 żądań na sekundę i usunęły konflikty. Rozmiar puli jest opisany razem z pomiarem, na którym się opiera, i warunkiem jego zmiany. [Decyzja o puli](web-1/src/application/db/database-pool.config.ts) / [Transakcja wysyłki wiadomości](web-1/src/domain/messaging/operations/messaging-write.operations.ts)
+
+Artykuł z wykresami: [24% wiadomości z błędem w teście: konflikty zapisu w PostgreSQL](https://michalsalek.com/pl/blog/postgresql-write-conflicts-under-load/).
 
 ## Praca inżynierska z agentami AI
 

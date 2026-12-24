@@ -127,11 +127,15 @@ A domain operation returns an `OperationResult` with data or a named failure, su
 | Two workers try to run the same scheduled job | A renewable database lease identifies the current owner. Another worker can take over after expiry. A test kills an owner process and measures when the next process can claim the job. [Lease SQL](web-1/src/application/scheduler/job-lease.sql.ts) / [Multi-process tests](web-1/tests/postgres/job-lease.test.ts) |
 | Concurrent writes contend for the same records | The API documents lock ordering and retries selected database conflicts around the whole transaction. The retried callback must contain only database work, since an external side effect could otherwise run twice. [Lock order](web-1/src/application/db/LOCK_GRAPH.md) / [Write transaction helper](web-1/src/application/db/with-write-tx.ts) |
 
+Article with diagrams: [A Stripe webhook arrives twice. How to handle it once](https://michalsalek.com/blog/stripe-webhook-delivered-twice/).
+
 ### Throughput under load
 
 Load tests run k6 against a disposable copy of the stack: production builds, PostgreSQL and a test mailbox. A proxy adds the database round trip measured in production, about 6 ms each way, because a local database answers too quickly to show a queue for connections. Signed-in stylists and clients read and write at the same time. After each run a checker compares stored counters with counted rows, confirmed writes with database rows, and scans the backend log for deadlocks, serialization failures and pool exhaustion. [Load test guide](tests/load/README.md) / [Consistency checker](tests/load/app-actors.ts) / [Scenarios](tests/load/app.js)
 
 The first measurements showed two problems. Each request waited for about ten sequential queries on a pool of five connections, and sending messages under SERIALIZABLE isolation produced HTTP 409 conflicts for 24% of messages when 300 people opened the app within two seconds. Fewer authentication queries, a pool of ten and message sending under two row locks in READ COMMITTED raised the breaking point from 35 to 74 requests per second and removed the conflicts. The pool size is documented with the measurement behind it and the condition for changing it. [Pool decision](web-1/src/application/db/database-pool.config.ts) / [Message send transaction](web-1/src/domain/messaging/operations/messaging-write.operations.ts)
+
+Article with charts: [24% of messages failed in a load test: PostgreSQL conflicts](https://michalsalek.com/blog/postgresql-write-conflicts-under-load/).
 
 ## Engineering with AI agents
 
