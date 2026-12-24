@@ -87,8 +87,8 @@ flowchart TB
     Op -->|Prisma transaction| PG[("PostgreSQL")]
     Stripe["Stripe"] -->|Signed event| Hook["Billing webhook"]
     Hook -->|Claim and apply event| PG
-    PG -->|Pending email intent| Worker["Email outbox worker"]
-    Worker -->|Delivery| Mail["Email provider"]
+    PG -->|Pending email intent| Send["Sent after the commit, retried by a job every minute"]
+    Send -->|Delivery| Mail["Email provider"]
 ```
 
 ### One contract across two builds
@@ -123,7 +123,7 @@ A domain operation returns an `OperationResult` with data or a named failure, su
 | Failure to design for | Decision and evidence |
 | --- | --- |
 | Stripe delivers the same event twice | Verify the signature against the raw body and fetch external context before opening a database transaction. Claim the event and apply the subscription change in that transaction. A rollback releases both changes. Schedule follow-up effects after commit. [Webhook](web-1/src/pages/api/v1/webhooks/stripe/index.ts) / [Event claim](web-1/src/application/stripe/webhooks/stripe-webhook-claim.ts) |
-| A process exits after committing a change but before sending an email | For flows using the transactional outbox, persist the intention to send inside the caller's transaction. A worker picks it up later. PostgreSQL tests cover crashes during delivery and the ambiguous case where the provider accepted a message before the worker recorded the acknowledgement. [Outbox write](web-1/src/application/email-handler/outbox/email-outbox.writes.ts) / [Crash tests](web-1/tests/postgres/email-outbox.crash.test.ts) |
+| A process exits after committing a change but before sending an email | For flows using the transactional outbox, persist the intention to send inside the caller's transaction. The API sends it right after the commit, and a job that runs every minute retries what was not sent. PostgreSQL tests cover crashes during delivery and the ambiguous case where the provider accepted a message before the server recorded the acknowledgement. [Outbox write](web-1/src/application/email-handler/outbox/email-outbox.writes.ts) / [Crash tests](web-1/tests/postgres/email-outbox.crash.test.ts) |
 | Two workers try to run the same scheduled job | A renewable database lease identifies the current owner. Another worker can take over after expiry. A test kills an owner process and measures when the next process can claim the job. [Lease SQL](web-1/src/application/scheduler/job-lease.sql.ts) / [Multi-process tests](web-1/tests/postgres/job-lease.test.ts) |
 | Concurrent writes contend for the same records | The API documents lock ordering and retries selected database conflicts around the whole transaction. The retried callback must contain only database work, since an external side effect could otherwise run twice. [Lock order](web-1/src/application/db/LOCK_GRAPH.md) / [Write transaction helper](web-1/src/application/db/with-write-tx.ts) |
 

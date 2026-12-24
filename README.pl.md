@@ -87,8 +87,8 @@ flowchart TB
     Op -->|Transakcja Prisma| PG[("PostgreSQL")]
     Stripe["Stripe"] -->|Podpisane zdarzenie| Hook["Webhook rozliczeń"]
     Hook -->|Rejestracja i obsługa zdarzenia| PG
-    PG -->|E-mail oczekujący na wysyłkę| Worker["Proces wysyłki"]
-    Worker -->|Wysyłka| Mail["Dostawca poczty"]
+    PG -->|E-mail oczekujący na wysyłkę| Send["Wysyłka po zatwierdzeniu, ponawiana co minutę"]
+    Send -->|Wysyłka| Mail["Dostawca poczty"]
 ```
 
 ### Jeden kontrakt dla dwóch aplikacji
@@ -123,7 +123,7 @@ Operacja domenowa zwraca `OperationResult` z danymi lub nazwanym powodem niepowo
 | Co może się wydarzyć? | Decyzja i jej implementacja |
 | --- | --- |
 | Stripe dostarcza to samo zdarzenie dwa razy | API sprawdza podpis na oryginalnej treści żądania i pobiera potrzebne dane zewnętrzne przed rozpoczęciem transakcji. W jednej transakcji rezerwuje zdarzenie do obsługi i aktualizuje subskrypcję. Wycofanie transakcji cofa obie zmiany. Dalsze działania są zlecane po jej zatwierdzeniu. [Webhook](web-1/src/pages/api/v1/webhooks/stripe/index.ts) / [Rejestracja zdarzenia](web-1/src/application/stripe/webhooks/stripe-webhook-claim.ts) |
-| Proces kończy pracę po zatwierdzeniu zmiany, ale przed wysyłką e-maila | W operacjach korzystających z mechanizmu outbox zlecenie wysyłki trafia do tej samej transakcji co zmiana biznesowa. Osobny proces odbiera później zlecenie. Testy na PostgreSQL obejmują awarię podczas wysyłki i sytuację, gdy dostawca przyjął wiadomość, ale proces nie zdążył zapisać potwierdzenia. [Zapis zlecenia](web-1/src/application/email-handler/outbox/email-outbox.writes.ts) / [Testy przerwania procesu](web-1/tests/postgres/email-outbox.crash.test.ts) |
+| Proces kończy pracę po zatwierdzeniu zmiany, ale przed wysyłką e-maila | W operacjach korzystających z mechanizmu outbox zlecenie wysyłki trafia do tej samej transakcji co zmiana biznesowa. Serwer wysyła e-mail zaraz po zatwierdzeniu transakcji, a zadanie uruchamiane co minutę ponawia nieudane wysyłki. Testy na PostgreSQL obejmują awarię podczas wysyłki i sytuację, gdy dostawca przyjął wiadomość, ale proces nie zdążył zapisać potwierdzenia. [Zapis zlecenia](web-1/src/application/email-handler/outbox/email-outbox.writes.ts) / [Testy przerwania procesu](web-1/tests/postgres/email-outbox.crash.test.ts) |
 | Dwa procesy próbują wykonać to samo zadanie cykliczne | Odnawialna dzierżawa w bazie wskazuje właściciela zadania. Po jej wygaśnięciu inny proces może przejąć pracę. Test przerywa proces właściciela i mierzy, kiedy następny proces może uzyskać dzierżawę. [Implementacja w SQL](web-1/src/application/scheduler/job-lease.sql.ts) / [Testy wieloprocesowe](web-1/tests/postgres/job-lease.test.ts) |
 | Dwie operacje równocześnie zapisują te same rekordy | API określa kolejność blokowania rekordów. Przy wybranych konfliktach ponawia całą transakcję. Ponawiany fragment może wykonywać tylko pracę w bazie, bo wywołanie usługi zewnętrznej mogłoby powtórzyć jej skutek. [Kolejność blokad](web-1/src/application/db/LOCK_GRAPH.md) / [Obsługa transakcji zapisu](web-1/src/application/db/with-write-tx.ts) |
 
