@@ -81,8 +81,8 @@ export default withPublicHandler({
       // call (`stripe.prices.retrieve` in `extractPlanIdFromSubscription`, `subscriptions.retrieve` behind a
       // schedule) consumes tx budget. The result is tri-state (details: StripeEventPrefetch in
       // stripe-event-prefetch.ts): on a Stripe failure the field is `null` ("attempted, no result"), the
-      // handler keeps the current DB plan and does NOT call Stripe again inside the tx, and the periodic
-      // Stripe sync job (`stripe-sync.operations.ts`) reconciles state once Stripe recovers.
+      // handler keeps the current DB plan and does NOT call Stripe again inside the tx, and the event
+      // still commits as processed, so only a later `customer.subscription.*` event corrects the plan.
       const prefetch = await prefetchStripeEventContext(event);
 
       await DB_CLIENT.use.$transaction(async tx => {

@@ -99,9 +99,9 @@ export const claimEventForProcessingTx = async (
       processed: true,
       processed_at: new Date(),
       last_error: null,
-      // DECISION: dead_lettered is cleared on a successful claim. The janitor dead-letters after
-      // ~MAX_RETRIES x STALE_MINUTES (default ~25 min) while Stripe retries an event for up to 3
-      // days, so a late retry can process a row the janitor already gave up on. Without this the
+      // DECISION: dead_lettered is cleared on a successful claim. The janitor waits
+      // STALE_MINUTES, retries once per sweep and dead-letters on the sweep after MAX_RETRIES (by
+      // default about 10 min at the earliest), while Stripe retries an event for up to 3 days, so a late retry can process a row the janitor already gave up on. Without this the
       // row stayed contradictory (processed=true + dead_lettered=true) and an operator went back to
       // "manual review required" on something that had healed itself. The dead-letter alert stays
       // in the logs as history, but the DB state tells the truth.

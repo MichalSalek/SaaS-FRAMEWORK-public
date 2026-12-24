@@ -5,7 +5,7 @@
  * AND not dead-lettered AND created_at older than STRIPE_EVENT_JANITOR_STALE_MINUTES, and retries
  * each one with the same atomic transaction the hot path uses.
  *
- * DECISION: 60 s interval, tighter than every other job: users waiting for a paid plan after a
+ * DECISION: 60 s interval, as tight as the e-mail outbox: users waiting for a paid plan after a
  * webhook hiccup expect recovery within a minute, and Stripe's own redelivery is ~5 min apart. The
  * job does NOT wake a sleeping database (wakesOnTick: false): at zero traffic nobody is waiting on a
  * plan, Stripe keeps redelivering for 3 days, and the job runs in the next tick round of a waking

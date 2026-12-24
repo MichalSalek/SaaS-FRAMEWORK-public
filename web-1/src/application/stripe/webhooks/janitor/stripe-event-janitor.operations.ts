@@ -55,8 +55,8 @@ const isPermanentStripeError = (error: unknown): boolean =>
  * dead-letter a perfectly processable event.
  *
  * Conditional by construction: the WHERE still pins the bumped `retry_count` and an
- * untouched row, so if the hot path meanwhile processed or dead-lettered it, the refund
- * matches zero rows and leaves it alone. Do NOT relax that clause.
+ * untouched row, so if the hot path meanwhile processed it or another sweep dead-lettered it,
+ * the refund matches zero rows and leaves it alone. Do NOT relax that clause.
  */
 const refundRetryBump = async (
   candidate: { event_id: string; retry_count: number },
@@ -189,7 +189,7 @@ export const sweepUnprocessedStripeEvents =
           // Dead-letter = a billing-relevant Stripe event was NEVER applied and
           // will not be retried automatically — account state may be out of sync
           // with Stripe (missed upgrade/cancel/payment). Operator must inspect
-          // last_error and decide: manual re-run vs reconcile via Stripe sync.
+          // last_error and decide: manual re-run or manual account correction.
           // Janitor runs outside any $transaction, so fire-and-forget dispatch
           // is the correct channel (H7) — no effects[] collector here.
           dispatchCriticalAlert({
@@ -297,8 +297,8 @@ export const sweepUnprocessedStripeEvents =
 
           // DECISION: CLAIM-FIRST parity with the hot path: the claim MUST be the FIRST statement
           // of the tx (it used to be LAST, as an unconditional markEventProcessedTx), so janitor vs
-          // hot-path exclusion rests on the row-lock (works under pooling), not on an advisory lock
-          // (see the header). Otherwise both could process the same event and duplicate post-commit
+          // hot-path exclusion rests on the row-lock (works under pooling), not on an advisory
+          // lock. Otherwise both could process the same event and duplicate post-commit
           // effects (two mails, a second autoCancel; the recency-CAS is `lte`, so an identical
           // eventCreatedAt passes twice) or deadlock ABBA. A lost claim throws
           // StripeEventAlreadyClaimedSignal, rolls back (zero effects) and is handled below as a SKIP

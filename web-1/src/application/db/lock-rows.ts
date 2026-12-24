@@ -337,8 +337,9 @@ export const lockInOrder = async (
 // own connection and released on commit/rollback, so it works under Neon transaction pooling
 // (a session lock is DEAD there: acquire and unlock land on different backends). It BLOCKS (not
 // `_try_`) until acquired, so concurrent operations on one key (webhooks of one account) run in
-// series and the second reads the already-committed snapshot. Consumer: subscription-lifecycle.handler
-// (key = customerId, customer<->account 1:1); it closes the lost update on the D10 no-op gate (the
+// series and the second reads the already-committed snapshot. Consumers include the Stripe webhook
+// handlers, gallery and profile-link operations. In subscription-lifecycle.handler
+// (key = customerId, customer<->account 1:1) it closes the lost update on the D10 no-op gate (the
 // gate compared a STALE snapshot, so a newer rescind got lost behind an older cancel). Key -> bigint
 // via md5 (a hash collision means needless serialization of two keys, never a correctness error).
 // This is not a ROW lock (no entry in the global User->StylistAccount->... order) and is orthogonal

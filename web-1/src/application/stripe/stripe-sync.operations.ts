@@ -321,17 +321,18 @@ export const syncAccountWithStripe = async ({
       return;
     }
 
-    // DECISION: the read-modify-write window is accepted. The account is read, then ~10 Stripe
-    // API calls run, then updateAccountPlanStatus writes `pricingPlan` from a possibly stale
+    // DECISION: the read-modify-write window is accepted. The account is read, then a few
+    // Stripe API calls run, then updateAccountPlanStatus writes `pricingPlan` from a possibly stale
     // snapshot with `update WHERE account_id` (no optimistic lock). Acceptable because:
-    //  1. syncAccountWithStripe is a SAFETY NET (admin panel, SSO callback) for when a webhook
+    //  1. syncAccountWithStripe is a SAFETY NET (sign-in callback) for when a webhook
     //     did not arrive; the webhook is the source of truth, not this.
-    //  2. For the same live subscription the plan is not rewritten (see shouldUpdatePlanId), so a
-    //     concurrent webhook plan change survives.
+    //  2. For the same live subscription the plan of the snapshot is written back (see
+    //     shouldUpdatePlanId), so a webhook plan change inside the window can be overwritten.
     //  3. Status fields are rewritten unconditionally on purpose (sync repairs status drift) and
     //     at worst overwrite an identical value.
     //  4. A real race (a webhook changes pricing_plan between snapshot and write) is unlikely
-    //     (sync is user-triggered, not looped) and the next webhook (e.g. invoice.paid) corrects it.
+    //     (sync is user-triggered, not looped) and the next `customer.subscription.*`
+    //     event corrects it.
     // A transactional sync would need tx + WHERE subscription_id = latestSubscription.id
     // (optimistic lock on the subscription id), unnecessary for a low-throughput best-effort net.
 

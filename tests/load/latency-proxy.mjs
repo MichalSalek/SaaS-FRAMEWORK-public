@@ -4,7 +4,7 @@
 // pool queue behind those round trips is what a traffic peak hits first.
 //   node latency-proxy.mjs <listen port> <target port> <one-way delay ms>
 // One-way delay D adds 2 × D to every round trip. Listens on 127.0.0.1 only and forwards to
-// 127.0.0.1 only (the disposable CI database). Started by tests/ci/run-e2e-local.sh when
+// 127.0.0.1 only (the disposable CI database). Started by the private CI script when
 // NF_DB_LATENCY_MS is set (tests/load/README.md).
 import net from 'node:net';
 

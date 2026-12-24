@@ -3,7 +3,8 @@
  * during the provider call, provider accepted before the DB ACK, and (in email-outbox.test.ts)
  * the double tick. Two of them kill a separate OS process with SIGKILL.
  *
- * Run: `npm run test:outbox:pg` (local dev database only; an isolated schema per run).
+ * Run: `OUTBOX_TEST_DATABASE_URL=<url> npx vitest run -c vitest.postgres.config.ts email-outbox`
+ * (local dev database only; an isolated schema per run).
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '../../src/prisma/js-client';

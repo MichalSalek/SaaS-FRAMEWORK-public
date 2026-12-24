@@ -63,8 +63,9 @@ export type StripeEventPrefetch = {
    * `extractPlanIdFromSubscription` AGAIN inside `$transaction(timeout:25s)`, up to 20 s
    * (`API_TIMEOUT_MS`) in the tx on a degraded Stripe.
    * Cost, chosen on purpose: no second attempt. The event commits `processed=true`, so a hiccup
-   * during a plan change leaves the account on the OLD plan until `syncAccountWithStripe` at her
-   * next login (not for `admin_plan_override`). If it hurts, retry the prefetch BEFORE the
+   * during a plan change leaves the account on the OLD plan until a later
+   * `customer.subscription.*` event: the sync at sign-in keeps the stored plan of the same
+   * subscription. If it hurts, retry the prefetch BEFORE the
    * transaction; never move the call back inside.
    */
   planId?: string | null;
@@ -82,8 +83,8 @@ export type StripeEventPrefetch = {
    * DECISION: unlike the other fields this lookup does NOT swallow errors: `sessions.retrieve`
    * throws. A silent `null` the handler did not retry would let the transaction commit the event
    * as `processed=true` WITHOUT booking the payment, and Stripe would never repeat it. A throw
-   * before the transaction means 500/retry on the hot path and a counted attempt in the janitor,
-   * exactly what this path must do when Stripe is unavailable.
+   * before the transaction means 500/retry on the hot path and a refunded attempt in the janitor
+   * (counted only for `resource_missing`), exactly what this path must do when Stripe is unavailable.
    */
   checkoutSession?: Stripe.Checkout.Session;
   /**

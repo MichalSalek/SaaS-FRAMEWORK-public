@@ -1,11 +1,9 @@
 /**
  * Pair-request unit tests for a standing QR code.
  *
- * Pins: a missing, inactive or own stylist is NOT_FOUND; ACTIVE returns
- * ALREADY_PAIRED and a repeat PENDING changes nothing; REVOKED returns to
- * PENDING without clearing revoked_at (that keeps decline and crm_note); both
- * caps apply at ACCEPT; a foreign or non-PENDING respond is NOT_FOUND with no
- * writes; decline removes a fresh request and returns a post-revoke row to REVOKED.
+ * Pins: both caps apply at ACCEPT; a foreign or non-PENDING respond is NOT_FOUND
+ * with no writes; decline never deletes and sets REVOKED; only ACCEPT requires an
+ * active client; the request list exposes no e-mail.
  */
 
 import { describe, it, expect, vi } from 'vitest';

@@ -31,8 +31,8 @@ import { pairRequestCrmNoteWrite } from '../pair-request-crm-note';
 /**
  * The stylist's response to a PENDING request. ACCEPT = PENDING -> ACTIVE under the FULL checks of both caps
  * (client platform cap + stylist plan cap) in a Serializable transaction, the same hard guard as the session
- * code claim (count() is the SSI serialization point; concurrent accepts over the cap abort with P2034 ->
- * 403). DECLINE = the row UNCONDITIONALLY returns to REVOKED (crm_note and the messenger thread survive, same
+ * code claim (count() is the SSI serialization point; a conflicting accept is retried, and exhausted retries
+ * answer 429). DECLINE = the row UNCONDITIONALLY returns to REVOKED (crm_note and the messenger thread survive, same
  * as read-only history; see the DECLINE branch).
  */
 export const respondPairRequest_IO = async ({

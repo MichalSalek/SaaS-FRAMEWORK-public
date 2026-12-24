@@ -6,7 +6,7 @@
  * the database every minute for an empty queue would end scale-to-zero. The store claim is
  * the per-message fence.
  * Test: web-1/tests/postgres/email-outbox.crash.test.ts (Resend-only retry with the same
- * key; not a provider that accepts without acknowledging).
+ * key, including a fake provider that accepts before the DB ACK).
  */
 
 import { TIME } from '@kernel/application/constants.config';
